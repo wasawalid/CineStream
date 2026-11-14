@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>123TV · مشغل احترافي</title>
+<title>tv esey</title>
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.15/dist/hls.min.js"></script>
 <style>
   *{box-sizing:border-box;margin:0;padding:0}
@@ -255,6 +255,7 @@
   </main>
 </div>
 
+<div id="dbg" style="display:none;position:fixed;left:8px;bottom:8px;max-width:70vw;background:#000d;color:#9f9;font:12px monospace;padding:8px 10px;border-radius:6px;z-index:99;white-space:pre-wrap;direction:ltr;text-align:left"></div>
 <script>
 /* ═══════════════════════════════════════════════════════════════════
    ⚙️  الإعدادات — كل شيء هنا
@@ -293,8 +294,11 @@ const CONFIG = {
    📺 قائمة القنوات
    ═══════════════════════════════════════════════════════════════════ */
 // 🔌 ضع رابط Worker الخاص بك هنا (الأفضل للثبات) مثال: "https://my-proxy.name.workers.dev/?url="
-const MY_PROXY = "";
-if (MY_PROXY) CONFIG.PROXIES.unshift({ name: "Mine", url: MY_PROXY });
+// عند الفتح من localhost (عبر proxy.py) يُستخدم البروكسي المحلي تلقائياً، وإلا ضع رابط Worker هنا
+const MY_PROXY = (location.hostname === "localhost" || location.hostname === "127.0.0.1")
+  ? location.origin + "/?url="
+  : "";
+if (MY_PROXY) CONFIG.PROXIES = [{ name: "Local", url: MY_PROXY }].concat(location.hostname.match(/^(localhost|127\.)/) ? [] : CONFIG.PROXIES);
 
 const CHANNELS = [
   { name: "beIN Sports 1", id: 1,  q: { "240p":1427, "480p":1313, "720p":1316, "1080p":1319 } },
@@ -531,10 +535,13 @@ function playChannel(channel, keepRetry = false) {
     initialQuality = maxQualityName(channel);
   }
   if (initialQuality === "auto") {
-    const order = ["240p", "360p", "480p", "540p", "720p", "1080p"];
+    const order = ["480p", "540p", "360p", "720p", "240p", "1080p"];
+    if (autoQ[channel.id] && channel.q[autoQ[channel.id]]) { initialQuality = autoQ[channel.id]; } else
     initialQuality = order.find(q => channel.q[q]) || maxQualityName(channel);
   }
   currentInitialQuality = initialQuality;
+  qualityLabel.textContent = currentQualityPref === "auto" ? "تلقائي (" + initialQuality + ")" : initialQuality;
+  buildQualityMenu();
 
   const url = buildUrl(channel, initialQuality);
   if (!url) {
@@ -561,6 +568,14 @@ function destroyPlayer() {
 /* ═══════════════════════════════════════════════════════════════════
    🎥 HLS
    ═══════════════════════════════════════════════════════════════════ */
+let dbgLines = [], fragN = 0, wd = null;
+const autoQ = {};  // أفضل جودة يتحملها الاتصال لكل قناة (تلقائي)
+function dbg(m) {
+  dbgLines.push(new Date().toLocaleTimeString() + " " + m); dbgLines = dbgLines.slice(-8);
+  document.getElementById("dbg").textContent = dbgLines.join("\n");
+}
+function dbgShow(on = true) { document.getElementById("dbg").style.display = on ? "block" : "none"; }
+
 function startHls(url, channel) {
   if (Hls.isSupported()) {
     hls = new Hls({
@@ -582,6 +597,9 @@ function startHls(url, channel) {
       levelLoadingMaxRetry: CONFIG.RETRY_MAX,
       levelLoadingRetryDelay: CONFIG.RETRY_DELAY,
       levelLoadingMaxRetryTimeout: 64000,
+      fragLoadingTimeOut: 120000,
+      manifestLoadingTimeOut: 30000,
+      levelLoadingTimeOut: 30000,
       fragLoadingMaxRetry: CONFIG.RETRY_MAX,
       fragLoadingRetryDelay: CONFIG.RETRY_DELAY,
       fragLoadingMaxRetryTimeout: 64000,
@@ -597,14 +615,34 @@ function startHls(url, channel) {
 
     hls.loadSource(url);
     hls.attachMedia(video);
+    fragN = 0; dbg("طلب: " + channel.name + " (" + currentInitialQuality + ")");
+    hls.on(Hls.Events.MANIFEST_LOADED, (e, d) => dbg("قائمة التشغيل ✓ مستويات: " + (d.levels || []).length));
+    hls.on(Hls.Events.LEVEL_LOADED, (e, d) => dbg("playlist ✓ قطع: " + d.details.fragments.length));
+    hls.on(Hls.Events.FRAG_LOADED, (e, d) => {
+      const sec = (d.stats.loading.end - d.stats.loading.start) / 1000, dur = d.frag.duration || 10;
+      if (currentQualityPref === "auto" && sec > dur * 0.9 && !d.frag.__low) {
+        const avail = ["240p", "360p", "480p", "540p", "720p", "1080p"].filter(q => channel.q[q]);
+        const lower = avail[avail.indexOf(currentInitialQuality) - 1];
+        if (lower) { autoQ[channel.id] = lower; dbg("الاتصال بطيء (" + sec.toFixed(1) + "ث لقطعة " + dur + "ث) ← خفض الجودة إلى " + lower); setTimeout(() => playChannel(channel), 0); return; }
+      }
+      if (++fragN <= 4) dbg("قطعة ✓ " + (d.stats.total / 1e6).toFixed(1) + "MB، مدتها " + (d.frag.duration || 0).toFixed(1) + "ث، حُمّلت في " + ((d.stats.loading.end - d.stats.loading.start) / 1000).toFixed(1) + "ث"); });
+    hls.on(Hls.Events.ERROR, (e, d) => {
+      dbg("خطأ: " + d.details + (d.response ? " HTTP " + d.response.code : "") + (d.fatal ? " [قاتل]" : ""));
+      if (d.fatal) dbgShow();
+    });
+    clearTimeout(wd);
+    wd = setTimeout(() => { if (video.readyState < 2) { dbg("لا توجد صورة بعد 15 ثانية"); dbgShow(); } }, 15000);
 
     hls.on(Hls.Events.MANIFEST_PARSED, () => {
       hideLoading();
       overlay.classList.add("hidden");
       setStatus("مباشر", "live");
       liveBadge.classList.remove("hidden");
-      buildQualityMenu();
-      video.play().catch(() => {});
+      video.play().catch(() => {
+        video.muted = true; updateVolumeIcon();
+        video.play().catch(() => {});
+        dbg("تشغيل صامت (منع المتصفح الصوت التلقائي) — اضغط M لتفعيل الصوت");
+      });
       startInfoUpdates();
       setProxyBadge("ok");
     });
@@ -695,51 +733,32 @@ function startHls(url, channel) {
    🎚️ قائمة الجودات
    ═══════════════════════════════════════════════════════════════════ */
 function buildQualityMenu() {
-  if (!hls || !hls.levels || !hls.levels.length) return;
+  if (!currentChannel) return;
   qualityMenu.innerHTML = "";
-
-  const autoBtn = document.createElement("button");
-  autoBtn.dataset.q = "auto";
-  autoBtn.innerHTML = `تلقائي <small>ABR</small>`;
-  if (currentQualityPref === "auto") autoBtn.classList.add("active");
-  autoBtn.onclick = () => selectQuality("auto", -1);
-  qualityMenu.appendChild(autoBtn);
-
-  const sorted = [...hls.levels].map((l, i) => ({...l, _idx: i}))
-    .sort((a, b) => (b.height || 0) - (a.height || 0));
-
-  sorted.forEach(lvl => {
-    const h = lvl.height ? lvl.height + "p" : (lvl.bitrate ? Math.round(lvl.bitrate/1000) + "k" : "?");
-    const btn = document.createElement("button");
-    btn.dataset.q = h;
-    btn.dataset.idx = lvl._idx;
-    btn.innerHTML = `${h} <small>${formatBps(lvl.bitrate)}</small>`;
-    if (currentQualityPref === h) btn.classList.add("active");
-    btn.onclick = () => selectQuality(h, lvl._idx);
-    qualityMenu.appendChild(btn);
+  const add = (key, label) => {
+    const b = document.createElement("button");
+    b.dataset.q = key; b.textContent = label;
+    if (currentQualityPref === key) b.classList.add("active");
+    b.onclick = () => selectQuality(key);
+    qualityMenu.appendChild(b);
+  };
+  add("auto", "تلقائي");
+  const seen = new Set();
+  ["1080p", "720p", "480p", "360p", "240p"].forEach(q => {
+    const id = currentChannel.q[q];
+    if (id && !seen.has(id)) { seen.add(id); add(q, q); }
   });
 }
 
-function selectQuality(name, idx) {
-  if (!hls) return;
+function selectQuality(name) {
   currentQualityPref = name;
-  localStorage.setItem("tv_quality", name);
-  qualityMenu.querySelectorAll("button").forEach(b => b.classList.remove("active"));
-  const sel = qualityMenu.querySelector(`button[data-q="${name}"]`);
-  if (sel) sel.classList.add("active");
-
-  if (name === "auto") {
-    hls.currentLevel = -1;
-    qualityLabel.textContent = "تلقائي";
-  } else {
-    hls.currentLevel = idx;
-    qualityLabel.textContent = name;
-  }
+  try { localStorage.setItem("tv_quality", name); } catch (e) {}
   qualityMenu.classList.remove("open");
+  if (currentChannel) playChannel(currentChannel);
 }
 
 function updateQualityLabel(lvl, auto) {
-  if (!lvl) return;
+  return; // الجودة تُحدَّد من القائمة وليس من hls.levels
   const h = lvl.height ? lvl.height + "p" : formatBps(lvl.bitrate);
   qualityLabel.textContent = auto ? "تلقائي" : h;
 }
@@ -883,6 +902,7 @@ document.addEventListener("keydown", (e) => {
     case "ArrowRight": case "PageUp": e.preventDefault(); stepChannel(-1); break;
     case "ArrowLeft": case "PageDown": e.preventDefault(); stepChannel(1); break;
     case "s": document.getElementById("btnSharp").click(); break;
+    case "d": dbgShow(document.getElementById("dbg").style.display === "none"); break;
     case "p": document.getElementById("btnPip").click(); break;
     case "/": e.preventDefault(); document.getElementById("search").focus(); break;
     case "m":
