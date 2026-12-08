@@ -68,7 +68,7 @@
   .overlay.hidden{display:none}
   .overlay-icon{font-size:42px}
   .overlay-title{font-size:17px;font-weight:700}
-  .overlay-msg{font-size:13px;color:var(--text2);max-width:400px;line-height:1.6;white-space:pre-line}
+  .overlay-msg{font-size:13px;color:var(--text2);max-width:520px;line-height:1.7;white-space:pre-line}
   .overlay-btn{padding:10px 22px;background:var(--accent);color:#fff;border:0;border-radius:8px;cursor:pointer;font-size:13px;font-weight:600;transition:.15s}
   .overlay-btn:hover{background:var(--accent-h)}
   .controls{position:absolute;bottom:0;left:0;right:0;padding:10px 14px;background:linear-gradient(0deg,rgba(0,0,0,.9),rgba(0,0,0,.6) 60%,transparent);display:flex;align-items:center;gap:8px;opacity:0;transition:.25s;z-index:4;direction:ltr}
@@ -237,10 +237,10 @@
 
 <script>
 /* ═══════════════════════════════════════════════════════════════════
-   🌐 المصادر الجديدة
+   🌐 المصادر
    ═══════════════════════════════════════════════════════════════════ */
 const CONFIG_URL = "https://gist.githubusercontent.com/wasawalid/f8236972b04d0c49805536091fb5f4d8/raw/b4a5e30d3d360cd489bb1a0d6c07669ec6f9bd48/config.json";
-const APP_VERSION = 5;   // نسخة التطبيق الحالية — تُقارن مع min_version
+const APP_VERSION = 5;
 
 /* ═══════════════════════════════════════════════════════════════════
    ⚙️  الإعدادات
@@ -261,9 +261,6 @@ const CONFIG = {
   RETRY_DELAY: 1000,
 };
 
-/* ═══════════════════════════════════════════════════════════════════
-   📺 قائمة القنوات — تُملأ ديناميكياً من M3U
-   ═══════════════════════════════════════════════════════════════════ */
 let CHANNELS = [];
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -293,7 +290,45 @@ let retryCount = 0;
 let APP_CFG = null;
 
 /* ═══════════════════════════════════════════════════════════════════
-   🧩 محلل M3U — يقرأ قائمة التشغيل ويجمع القنوات حسب الجودة
+   🌐 جلب مرن مع بدائل متعددة
+   ═══════════════════════════════════════════════════════════════════ */
+async function fetchWithFallback(url, asJSON = false) {
+  const attempts = [
+    { name: "direct",       build: () => url },
+    { name: "stream-proxy", build: () => getProxy() + encodeURIComponent(url) },
+    { name: "allorigins",   build: () => "https://api.allorigins.win/raw?url=" + encodeURIComponent(url) },
+    { name: "corsproxy",    build: () => "https://corsproxy.io/?url=" + encodeURIComponent(url) },
+    { name: "codetabs",     build: () => "https://api.codetabs.com/v1/proxy/?quest=" + encodeURIComponent(url) },
+  ];
+
+  const errors = [];
+  for (const a of attempts) {
+    const u = a.build();
+    try {
+      const res = await fetch(u, { cache: "no-store", mode: "cors" });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const text = await res.text();
+      if (!text || text.length < 2) throw new Error("رد فارغ");
+      const parsed = asJSON ? JSON.parse(text) : text;
+      console.log(`✅ [fetch] نجح عبر: ${a.name}`);
+      return parsed;
+    } catch (e) {
+      errors.push(`${a.name}: ${e.message}`);
+      console.warn(`⚠️ [fetch] ${a.name} فشل: ${e.message}`);
+    }
+  }
+  throw new Error("كل طرق الجلب فشلت:\n• " + errors.join("\n• "));
+}
+
+async function fetchAppConfig() {
+  return await fetchWithFallback(CONFIG_URL, true);
+}
+async function fetchPlaylist(url) {
+  return await fetchWithFallback(url, false);
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+   🧩 محلل M3U
    ═══════════════════════════════════════════════════════════════════ */
 function parseM3U(text) {
   const lines = text.split(/\r?\n/);
@@ -311,13 +346,12 @@ function parseM3U(text) {
       const commaIdx = line.indexOf(",");
       if (commaIdx > -1) current.rawName = line.slice(commaIdx + 1).trim();
     } else if (line.startsWith("#EXTVLCOPT:")) {
-      /* العناوين يُضيفها البروكسي — لا حاجة لمعالجتها هنا */
+      /* يتجاهل */
     } else if (line.startsWith("http") && current) {
       current.url = line;
       entries.push(current);
       current = null;
     }
-    /* أي سطر آخر (تعليقات) يُتجاهل */
   }
   return entries;
 }
@@ -326,7 +360,6 @@ function groupChannels(entries) {
   const map = new Map();
   for (const e of entries) {
     if (!e.url) continue;
-    // استخراج الجودة من نهاية الاسم مثل "- 240p"
     const m = e.rawName.match(/-\s*(\d{3,4}p)\s*$/i);
     const quality = m ? m[1].toLowerCase() : "default";
     const baseName = m
@@ -339,7 +372,6 @@ function groupChannels(entries) {
         group: e.group || "",
         logo: e.logo || "",
         q: {},
-        _i: map.size,
       });
     }
     map.get(key).q[quality] = e.url;
@@ -350,16 +382,7 @@ function groupChannels(entries) {
 }
 
 /* ═══════════════════════════════════════════════════════════════════
-   🌐 جلب الإعدادات
-   ═══════════════════════════════════════════════════════════════════ */
-async function fetchAppConfig() {
-  const res = await fetch(CONFIG_URL, { cache: "no-store" });
-  if (!res.ok) throw new Error("HTTP " + res.status);
-  return await res.json();
-}
-
-/* ═══════════════════════════════════════════════════════════════════
-   🔌 إدارة البروكسي — تستخرج رابط البث الأصلي من رابط M3U ثم تعيد تغليفه
+   🔌 إدارة البروكسي
    ═══════════════════════════════════════════════════════════════════ */
 function getProxy() {
   return CONFIG.PROXIES[CONFIG.PROXY_INDEX].url;
@@ -368,10 +391,9 @@ function getProxyName() {
   return CONFIG.PROXIES[CONFIG.PROXY_INDEX].name;
 }
 function applyProxy(url) {
-  // روابط M3U عادة تأتي بالشكل: https://proxy/?url=ENCODED
   const m = url.match(/[?&]url=([^&]+)/);
   if (m) return getProxy() + m[1];
-  return url;
+  return getProxy() + encodeURIComponent(url);
 }
 function setProxyBadge(state = "ok") {
   proxyName.textContent = getProxyName();
@@ -410,7 +432,6 @@ function pickInitialQuality(channel, pref) {
   const keys = Object.keys(channel.q).filter(k => k !== "default");
   if (keys.length === 0) return "default";
   if (pref !== "auto" && channel.q[pref]) return pref;
-  // تلقائي: ترتيب مفضل
   const order = ["480p", "540p", "360p", "720p", "240p", "1080p"];
   for (const q of order) if (channel.q[q]) return q;
   return keys[0];
@@ -420,15 +441,12 @@ function setStatus(text, state = "ready") {
   statusText.textContent = text;
   statusEl.className = "status " + state;
 }
-
 function showLoading(text = "جاري التحميل...") {
   document.getElementById("loadingText").textContent = text;
   loading.classList.remove("hidden");
   overlay.classList.add("hidden");
 }
-function hideLoading() {
-  loading.classList.add("hidden");
-}
+function hideLoading() { loading.classList.add("hidden"); }
 
 function showOverlay(icon, title, msg, btnText, btnAction) {
   overlay.innerHTML = `
@@ -700,7 +718,6 @@ function buildQualityMenu() {
     b.onclick = () => selectQuality(key);
     qualityMenu.appendChild(b);
   };
-  // خيار تلقائي فقط إذا كان هناك أكثر من جودة
   const realQs = Object.keys(currentChannel.q).filter(k => k !== "default");
   if (realQs.length > 1) add("auto", "تلقائي");
   ["1080p", "720p", "540p", "480p", "360p", "240p"].forEach(q => {
@@ -862,7 +879,7 @@ document.getElementById("search").addEventListener("input", (e) => {
 });
 
 /* ═══════════════════════════════════════════════════════════════════
-   🚀 التهيئة (جديدة بالكامل: config → playlist → channels)
+   🚀 التهيئة
    ═══════════════════════════════════════════════════════════════════ */
 async function init() {
   renderChannels();
@@ -873,11 +890,23 @@ async function init() {
   /* 1) جلب الإعدادات */
   try {
     APP_CFG = await fetchAppConfig();
+    console.log("✅ الإعدادات:", APP_CFG);
   } catch (e) {
+    console.error("[CONFIG ERROR]", e);
     setStatus("فشل الاتصال", "err");
-    showOverlay("❌", "فشل تحميل الإعدادات",
-      "تعذّر جلب ملف الإعدادات.\nتحقق من الاتصال بالإنترنت ثم أعد المحاولة.",
-      "إعادة المحاولة", () => location.reload());
+    showOverlay(
+      "❌",
+      "فشل تحميل الإعدادات",
+      `السبب:\n${e.message}\n\n` +
+      `الحلول:\n` +
+      `• شغّل الملف عبر خادم محلي بدل فتحه مباشرة:\n` +
+      `  python -m http.server 8000\n` +
+      `  ثم افتح http://localhost:8000\n` +
+      `• أو ارفع الملف على GitHub Pages / Netlify\n` +
+      `• أو افتح F12 → Console لرؤية التفاصيل`,
+      "إعادة المحاولة",
+      () => location.reload()
+    );
     return;
   }
 
@@ -900,25 +929,29 @@ async function init() {
     return;
   }
 
-  /* 4) عرض الإشعار إن وُجد */
+  /* 4) الإشعار */
   if (APP_CFG.notice) {
     noticeBanner.textContent = "📢 " + APP_CFG.notice;
     noticeBanner.classList.remove("hidden");
   }
 
-  /* 5) جلب قائمة التشغيل M3U */
+  /* 5) جلب القنوات */
   setStatus("جاري تحميل القنوات...", "warn");
   try {
-    const res = await fetch(APP_CFG.playlist_url, { cache: "no-store" });
-    if (!res.ok) throw new Error("HTTP " + res.status);
-    const text = await res.text();
+    const text = await fetchPlaylist(APP_CFG.playlist_url);
     CHANNELS = groupChannels(parseM3U(text));
-    if (!CHANNELS.length) throw new Error("قائمة القنوات فارغة");
+    if (!CHANNELS.length) throw new Error("قائمة القنوات فارغة أو بصيغة خاطئة");
+    console.log(`✅ تم تحميل ${CHANNELS.length} قناة`);
   } catch (e) {
+    console.error("[PLAYLIST ERROR]", e);
     setStatus("فشل القنوات", "err");
-    showOverlay("❌", "فشل تحميل القنوات",
-      "تعذّر جلب قائمة القنوات:\n" + e.message,
-      "إعادة المحاولة", () => location.reload());
+    showOverlay(
+      "❌",
+      "فشل تحميل القنوات",
+      `السبب:\n${e.message}\n\nتأكد من أن رابط M3U يعمل، أو جرّب فتح الملف عبر خادم محلي.`,
+      "إعادة المحاولة",
+      () => location.reload()
+    );
     return;
   }
 
