@@ -68,7 +68,7 @@
   .overlay.hidden{display:none}
   .overlay-icon{font-size:42px}
   .overlay-title{font-size:17px;font-weight:700}
-  .overlay-msg{font-size:13px;color:var(--text2);max-width:520px;line-height:1.7;white-space:pre-line}
+  .overlay-msg{font-size:13px;color:var(--text2);max-width:560px;line-height:1.7;white-space:pre-line}
   .overlay-btn{padding:10px 22px;background:var(--accent);color:#fff;border:0;border-radius:8px;cursor:pointer;font-size:13px;font-weight:600;transition:.15s}
   .overlay-btn:hover{background:var(--accent-h)}
   .controls{position:absolute;bottom:0;left:0;right:0;padding:10px 14px;background:linear-gradient(0deg,rgba(0,0,0,.9),rgba(0,0,0,.6) 60%,transparent);display:flex;align-items:center;gap:8px;opacity:0;transition:.25s;z-index:4;direction:ltr}
@@ -290,7 +290,51 @@ let retryCount = 0;
 let APP_CFG = null;
 
 /* ═══════════════════════════════════════════════════════════════════
-   🌐 جلب مرن مع بدائل متعددة
+   🧩 محلل JSON متسامح — يتجاهل التعليقات // و /* */ وما بعد الكائن
+   ═══════════════════════════════════════════════════════════════════ */
+function lenientJSONParse(text) {
+  if (!text) throw new Error("نص فارغ");
+
+  // إزالة BOM
+  let t = String(text).replace(/^\uFEFF/, "").trim();
+
+  // 1) محاولة عادية
+  try { return JSON.parse(t); } catch (e) {}
+
+  // 2) إزالة تعليقات // و /* */
+  let t2 = t
+    .replace(/\/\*[\s\S]*?\*\//g, "")       // /* ... */
+    .replace(/(^|[^:])\/\/[^\n\r]*/g, "$1"); // // ... (لا يمس http://)
+  try { return JSON.parse(t2); } catch (e) {}
+
+  // 3) استخراج أول كائن { ... } متوازن يدوياً
+  const start = t.indexOf("{");
+  if (start >= 0) {
+    let depth = 0, inStr = false, esc = false, end = -1;
+    for (let i = start; i < t.length; i++) {
+      const c = t[i];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (c === "\\") esc = true;
+        else if (c === '"') inStr = false;
+      } else {
+        if (c === '"') inStr = true;
+        else if (c === "{") depth++;
+        else if (c === "}") { depth--; if (depth === 0) { end = i; break; } }
+      }
+    }
+    if (end > start) {
+      try { return JSON.parse(t.slice(start, end + 1)); } catch (e) {}
+    }
+  }
+
+  // 4) فشل كامل
+  const preview = t.length > 120 ? t.slice(0, 120) + "..." : t;
+  throw new Error("JSON غير صالح — بداية النص: " + preview);
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+   🌐 جلب مرن مع بدائل متعددة + تحليل JSON متسامح
    ═══════════════════════════════════════════════════════════════════ */
 async function fetchWithFallback(url, asJSON = false) {
   const attempts = [
@@ -304,20 +348,38 @@ async function fetchWithFallback(url, asJSON = false) {
   const errors = [];
   for (const a of attempts) {
     const u = a.build();
+    let text = null;
+
+    // خطوة 1: الجلب
     try {
       const res = await fetch(u, { cache: "no-store", mode: "cors" });
       if (!res.ok) throw new Error("HTTP " + res.status);
-      const text = await res.text();
+      text = await res.text();
       if (!text || text.length < 2) throw new Error("رد فارغ");
-      const parsed = asJSON ? JSON.parse(text) : text;
-      console.log(`✅ [fetch] نجح عبر: ${a.name}`);
-      return parsed;
     } catch (e) {
       errors.push(`${a.name}: ${e.message}`);
       console.warn(`⚠️ [fetch] ${a.name} فشل: ${e.message}`);
+      continue;
     }
+
+    // خطوة 2: التحليل إن لزم
+    if (asJSON) {
+      try {
+        const parsed = lenientJSONParse(text);
+        console.log(`✅ [fetch] نجح عبر: ${a.name} (JSON)`);
+        return parsed;
+      } catch (e) {
+        errors.push(`${a.name}: JSON parse — ${e.message}`);
+        console.warn(`⚠️ [fetch] ${a.name}: JSON parse فشل: ${e.message}`);
+        continue;
+      }
+    }
+
+    console.log(`✅ [fetch] نجح عبر: ${a.name}`);
+    return text;
   }
-  throw new Error("كل طرق الجلب فشلت:\n• " + errors.join("\n• "));
+
+  throw new Error(errors.join("\n• "));
 }
 
 async function fetchAppConfig() {
