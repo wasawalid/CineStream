@@ -35,6 +35,7 @@
   .proxy-badge.warn .pdot{background:var(--yellow)}
   .proxy-badge svg{width:12px;height:12px;fill:currentColor;opacity:.7}
   .notice-banner{padding:9px 20px;background:linear-gradient(90deg,rgba(31,111,235,.22),rgba(31,111,235,.05));border-bottom:1px solid rgba(31,111,235,.5);color:#79c0ff;font-size:12.5px;text-align:center;flex-shrink:0;line-height:1.5}
+  .notice-banner.warn{background:linear-gradient(90deg,rgba(210,153,34,.22),rgba(210,153,34,.05));border-bottom-color:rgba(210,153,34,.5);color:#e3b341}
   .notice-banner.hidden{display:none}
   .layout{flex:1;display:grid;grid-template-columns:280px 1fr;overflow:hidden}
   .sidebar{background:var(--bg2);border-left:1px solid var(--border);display:flex;flex-direction:column;overflow:hidden}
@@ -68,7 +69,8 @@
   .overlay.hidden{display:none}
   .overlay-icon{font-size:42px}
   .overlay-title{font-size:17px;font-weight:700}
-  .overlay-msg{font-size:13px;color:var(--text2);max-width:560px;line-height:1.7;white-space:pre-line}
+  .overlay-msg{font-size:13px;color:var(--text2);max-width:640px;line-height:1.7;white-space:pre-line;word-break:break-word}
+  .overlay-msg code{background:var(--bg3);padding:2px 6px;border-radius:3px;font-family:monospace;font-size:11px;color:#79c0ff}
   .overlay-btn{padding:10px 22px;background:var(--accent);color:#fff;border:0;border-radius:8px;cursor:pointer;font-size:13px;font-weight:600;transition:.15s}
   .overlay-btn:hover{background:var(--accent-h)}
   .controls{position:absolute;bottom:0;left:0;right:0;padding:10px 14px;background:linear-gradient(0deg,rgba(0,0,0,.9),rgba(0,0,0,.6) 60%,transparent);display:flex;align-items:center;gap:8px;opacity:0;transition:.25s;z-index:4;direction:ltr}
@@ -117,9 +119,6 @@
     .channel-list{grid-template-columns:1fr}
     #btnPip{display:none}
   }
-  body{--z:1;zoom:var(--z);height:calc(100vh / var(--z))}
-  @media (min-width:2200px){body{--z:1.5}}
-  @media (min-width:3200px){body{--z:2}}
   .channel:focus-visible,.ctrl:focus-visible,.search:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
   .fav{background:none;border:0;color:var(--text3);font-size:17px;cursor:pointer;padding:0 4px;line-height:1;flex-shrink:0}
   .fav.on{color:#f5b301}
@@ -190,9 +189,7 @@
           </button>
           <input type="range" id="volumeSlider" min="0" max="100" value="100">
         </div>
-        <div class="live-badge hidden" id="liveBadge">
-          <span class="live-dot"></span> مباشر
-        </div>
+        <div class="live-badge hidden" id="liveBadge"><span class="live-dot"></span> مباشر</div>
         <div class="spacer"></div>
         <div class="quality-dropdown">
           <button class="ctrl" id="btnQuality">
@@ -237,10 +234,22 @@
 
 <script>
 /* ═══════════════════════════════════════════════════════════════════
-   🌐 المصادر
+   🌐 المصادر + إعدادات احتياطية مدمجة
    ═══════════════════════════════════════════════════════════════════ */
 const CONFIG_URL = "https://gist.githubusercontent.com/wasawalid/f8236972b04d0c49805536091fb5f4d8/raw/b4a5e30d3d360cd489bb1a0d6c07669ec6f9bd48/config.json";
 const APP_VERSION = 5;
+
+// 🛟 إعدادات احتياطية — تُستخدم إذا فشل جلب config.json
+const FALLBACK_CONFIG = {
+  enabled: true,
+  disabled_message: "التطبيق متوقف مؤقتاً للصيانة",
+  min_version: 5,
+  update_url: "",
+  playlist_url: "https://gist.githubusercontent.com/wasawalid/06bde729b5ae632f648413266b342ec3/raw/edceb64fc27e3f280ba50824589b1e8e703f5955/channels.m3u",
+  token: "3DclowWER2amMwSjFZZgdo",
+  refresh_id: 1,
+  notice: ""
+};
 
 /* ═══════════════════════════════════════════════════════════════════
    ⚙️  الإعدادات
@@ -290,27 +299,35 @@ let retryCount = 0;
 let APP_CFG = null;
 
 /* ═══════════════════════════════════════════════════════════════════
-   🧩 محلل JSON متسامح — يتجاهل التعليقات // و /* */ وما بعد الكائن
+   🧩 محلل JSON متسامح — 4 مراحل
    ═══════════════════════════════════════════════════════════════════ */
 function lenientJSONParse(text) {
   if (!text) throw new Error("نص فارغ");
-
-  // إزالة BOM
   let t = String(text).replace(/^\uFEFF/, "").trim();
 
-  // 1) محاولة عادية
+  // 1) عادي
   try { return JSON.parse(t); } catch (e) {}
 
-  // 2) إزالة تعليقات // و /* */
-  let t2 = t
-    .replace(/\/\*[\s\S]*?\*\//g, "")       // /* ... */
-    .replace(/(^|[^:])\/\/[^\n\r]*/g, "$1"); // // ... (لا يمس http://)
-  try { return JSON.parse(t2); } catch (e) {}
+  // 2) استخراج من أول { إلى آخر } — يحل التعليقات في النهاية
+  const first = t.indexOf("{");
+  const last = t.lastIndexOf("}");
+  if (first >= 0 && last > first) {
+    try { return JSON.parse(t.slice(first, last + 1)); } catch (e) {}
+  }
 
-  // 3) استخراج أول كائن { ... } متوازن يدوياً
-  const start = t.indexOf("{");
-  if (start >= 0) {
-    let depth = 0, inStr = false, esc = false, end = -1;
+  // 3) تجريد تعليقات /* */ و //
+  const t2 = t
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/(^|[^:])\/\/[^\n\r]*/g, "$1");
+  try { return JSON.parse(t2); } catch (e) {}
+  if (first >= 0 && last > first) {
+    try { return JSON.parse(t2.slice(t2.indexOf("{"), t2.lastIndexOf("}") + 1)); } catch (e) {}
+  }
+
+  // 4) بحث يدوي عن أي { ... } متوازن
+  for (let start = 0; start < t.length; start++) {
+    if (t[start] !== "{") continue;
+    let depth = 0, inStr = false, esc = false;
     for (let i = start; i < t.length; i++) {
       const c = t[i];
       if (inStr) {
@@ -320,21 +337,20 @@ function lenientJSONParse(text) {
       } else {
         if (c === '"') inStr = true;
         else if (c === "{") depth++;
-        else if (c === "}") { depth--; if (depth === 0) { end = i; break; } }
+        else if (c === "}") { depth--; if (depth === 0) {
+          try { return JSON.parse(t.slice(start, i + 1)); } catch (e) {}
+          break;
+        }}
       }
-    }
-    if (end > start) {
-      try { return JSON.parse(t.slice(start, end + 1)); } catch (e) {}
     }
   }
 
-  // 4) فشل كامل
-  const preview = t.length > 120 ? t.slice(0, 120) + "..." : t;
-  throw new Error("JSON غير صالح — بداية النص: " + preview);
+  const preview = t.length > 200 ? t.slice(0, 200) + "..." : t;
+  throw new Error("JSON غير صالح — بداية النص:\n" + preview);
 }
 
 /* ═══════════════════════════════════════════════════════════════════
-   🌐 جلب مرن مع بدائل متعددة + تحليل JSON متسامح
+   🌐 جلب مرن
    ═══════════════════════════════════════════════════════════════════ */
 async function fetchWithFallback(url, asJSON = false) {
   const attempts = [
@@ -344,13 +360,10 @@ async function fetchWithFallback(url, asJSON = false) {
     { name: "corsproxy",    build: () => "https://corsproxy.io/?url=" + encodeURIComponent(url) },
     { name: "codetabs",     build: () => "https://api.codetabs.com/v1/proxy/?quest=" + encodeURIComponent(url) },
   ];
-
   const errors = [];
   for (const a of attempts) {
     const u = a.build();
     let text = null;
-
-    // خطوة 1: الجلب
     try {
       const res = await fetch(u, { cache: "no-store", mode: "cors" });
       if (!res.ok) throw new Error("HTTP " + res.status);
@@ -358,35 +371,24 @@ async function fetchWithFallback(url, asJSON = false) {
       if (!text || text.length < 2) throw new Error("رد فارغ");
     } catch (e) {
       errors.push(`${a.name}: ${e.message}`);
-      console.warn(`⚠️ [fetch] ${a.name} فشل: ${e.message}`);
+      console.warn(`⚠️ [fetch] ${a.name}: ${e.message}`);
       continue;
     }
-
-    // خطوة 2: التحليل إن لزم
     if (asJSON) {
       try {
         const parsed = lenientJSONParse(text);
-        console.log(`✅ [fetch] نجح عبر: ${a.name} (JSON)`);
+        console.log(`✅ [fetch] نجح: ${a.name} (JSON)`);
         return parsed;
       } catch (e) {
-        errors.push(`${a.name}: JSON parse — ${e.message}`);
-        console.warn(`⚠️ [fetch] ${a.name}: JSON parse فشل: ${e.message}`);
+        errors.push(`${a.name}: JSON parse — ${e.message.split("\n")[0]}`);
+        console.warn(`⚠️ [fetch] ${a.name}: JSON parse فشل`);
         continue;
       }
     }
-
-    console.log(`✅ [fetch] نجح عبر: ${a.name}`);
+    console.log(`✅ [fetch] نجح: ${a.name}`);
     return text;
   }
-
   throw new Error(errors.join("\n• "));
-}
-
-async function fetchAppConfig() {
-  return await fetchWithFallback(CONFIG_URL, true);
-}
-async function fetchPlaylist(url) {
-  return await fetchWithFallback(url, false);
 }
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -408,7 +410,7 @@ function parseM3U(text) {
       const commaIdx = line.indexOf(",");
       if (commaIdx > -1) current.rawName = line.slice(commaIdx + 1).trim();
     } else if (line.startsWith("#EXTVLCOPT:")) {
-      /* يتجاهل */
+      /* تجاهل */
     } else if (line.startsWith("http") && current) {
       current.url = line;
       entries.push(current);
@@ -424,17 +426,10 @@ function groupChannels(entries) {
     if (!e.url) continue;
     const m = e.rawName.match(/-\s*(\d{3,4}p)\s*$/i);
     const quality = m ? m[1].toLowerCase() : "default";
-    const baseName = m
-      ? e.rawName.slice(0, m.index).replace(/-\s*$/, "").trim()
-      : e.rawName;
+    const baseName = m ? e.rawName.slice(0, m.index).replace(/-\s*$/, "").trim() : e.rawName;
     const key = (e.group || "") + "|" + baseName;
     if (!map.has(key)) {
-      map.set(key, {
-        name: baseName || e.rawName,
-        group: e.group || "",
-        logo: e.logo || "",
-        q: {},
-      });
+      map.set(key, { name: baseName || e.rawName, group: e.group || "", logo: e.logo || "", q: {} });
     }
     map.get(key).q[quality] = e.url;
   }
@@ -446,12 +441,8 @@ function groupChannels(entries) {
 /* ═══════════════════════════════════════════════════════════════════
    🔌 إدارة البروكسي
    ═══════════════════════════════════════════════════════════════════ */
-function getProxy() {
-  return CONFIG.PROXIES[CONFIG.PROXY_INDEX].url;
-}
-function getProxyName() {
-  return CONFIG.PROXIES[CONFIG.PROXY_INDEX].name;
-}
+function getProxy() { return CONFIG.PROXIES[CONFIG.PROXY_INDEX].url; }
+function getProxyName() { return CONFIG.PROXIES[CONFIG.PROXY_INDEX].name; }
 function applyProxy(url) {
   const m = url.match(/[?&]url=([^&]+)/);
   if (m) return getProxy() + m[1];
@@ -460,18 +451,15 @@ function applyProxy(url) {
 function setProxyBadge(state = "ok") {
   proxyName.textContent = getProxyName();
   proxyBadge.className = "proxy-badge " + (state === "ok" ? "" : state);
-  proxyBadge.title = `البروكسي الحالي: ${getProxyName()} (${CONFIG.PROXY_INDEX + 1}/${CONFIG.PROXIES.length}) — اضغط للتبديل`;
+  proxyBadge.title = `البروكسي: ${getProxyName()} (${CONFIG.PROXY_INDEX + 1}/${CONFIG.PROXIES.length})`;
 }
 function rotateProxy() {
   CONFIG.PROXY_INDEX = (CONFIG.PROXY_INDEX + 1) % CONFIG.PROXIES.length;
   localStorage.setItem("tv_proxy_index", CONFIG.PROXY_INDEX);
   setProxyBadge("warn");
-  console.log("🔁 تم التبديل إلى:", getProxyName());
 }
 const savedProxyIdx = parseInt(localStorage.getItem("tv_proxy_index"), 10);
-if (!isNaN(savedProxyIdx) && savedProxyIdx < CONFIG.PROXIES.length) {
-  CONFIG.PROXY_INDEX = savedProxyIdx;
-}
+if (!isNaN(savedProxyIdx) && savedProxyIdx < CONFIG.PROXIES.length) CONFIG.PROXY_INDEX = savedProxyIdx;
 proxyBadge.onclick = () => {
   rotateProxy();
   if (currentChannel) playChannel(currentChannel, true);
@@ -482,14 +470,9 @@ proxyBadge.onclick = () => {
    ═══════════════════════════════════════════════════════════════════ */
 function buildUrl(channel, qualityName) {
   let url = channel.q[qualityName];
-  if (!url) {
-    const k = Object.keys(channel.q)[0];
-    if (!k) return null;
-    url = channel.q[k];
-  }
+  if (!url) { const k = Object.keys(channel.q)[0]; if (!k) return null; url = channel.q[k]; }
   return applyProxy(url);
 }
-
 function pickInitialQuality(channel, pref) {
   const keys = Object.keys(channel.q).filter(k => k !== "default");
   if (keys.length === 0) return "default";
@@ -498,7 +481,6 @@ function pickInitialQuality(channel, pref) {
   for (const q of order) if (channel.q[q]) return q;
   return keys[0];
 }
-
 function setStatus(text, state = "ready") {
   statusText.textContent = text;
   statusEl.className = "status " + state;
@@ -509,7 +491,6 @@ function showLoading(text = "جاري التحميل...") {
   overlay.classList.add("hidden");
 }
 function hideLoading() { loading.classList.add("hidden"); }
-
 function showOverlay(icon, title, msg, btnText, btnAction) {
   overlay.innerHTML = `
     <div class="overlay-icon">${icon}</div>
@@ -518,25 +499,17 @@ function showOverlay(icon, title, msg, btnText, btnAction) {
     ${btnText ? `<button class="overlay-btn" id="overlayBtn">${btnText}</button>` : ""}
   `;
   overlay.classList.remove("hidden");
-  if (btnText && btnAction) {
-    document.getElementById("overlayBtn").onclick = btnAction;
-  }
+  if (btnText && btnAction) document.getElementById("overlayBtn").onclick = btnAction;
 }
-
 function formatBps(bps) {
   if (!bps || bps < 1000) return "—";
   if (bps < 1000000) return (bps / 1000).toFixed(0) + " Kbps";
   return (bps / 1000000).toFixed(2) + " Mbps";
 }
-function formatSec(s) {
-  if (!s && s !== 0) return "—";
-  return s.toFixed(1) + " ث";
-}
+function formatSec(s) { if (!s && s !== 0) return "—"; return s.toFixed(1) + " ث"; }
 function maxQualityName(channel) {
   const order = ["240p", "360p", "480p", "540p", "720p", "1080p"];
-  for (let i = order.length - 1; i >= 0; i--) {
-    if (channel.q[order[i]]) return order[i];
-  }
+  for (let i = order.length - 1; i >= 0; i--) if (channel.q[order[i]]) return order[i];
   return Object.keys(channel.q)[0] || "—";
 }
 
@@ -565,12 +538,10 @@ function renderChannels(filter = "") {
   visibleList = list;
   channelListEl.innerHTML = "";
   channelCountEl.textContent = CHANNELS.length;
-
   if (!list.length) {
     channelListEl.innerHTML = `<div style="padding:20px;text-align:center;color:var(--text3);font-size:12px">${CHANNELS.length ? "لا توجد نتائج" : "جاري تحميل القنوات..."}</div>`;
     return;
   }
-
   list.forEach(ch => {
     const maxQ = maxQualityName(ch);
     const qualitiesCount = Object.keys(ch.q).filter(k => k !== "default").length || 1;
@@ -583,7 +554,7 @@ function renderChannels(filter = "") {
         <div class="channel-name">${ch.name}</div>
         <div class="channel-meta">${ch.group || "—"} · ${qualitiesCount} جودة</div>
       </div>
-      <button class="fav ${favs.includes(ch.id) ? "on" : ""}" title="مفضلة">${favs.includes(ch.id) ? "★" : "☆"}</button>
+      <button class="fav ${favs.includes(ch.id) ? "on" : ""}">${favs.includes(ch.id) ? "★" : "☆"}</button>
       <div class="quality-badge">${maxQ}</div>
     `;
     el.tabIndex = 0;
@@ -603,34 +574,24 @@ function playChannel(channel, keepRetry = false) {
   localStorage.setItem("tv_last_channel", channel.id);
   document.getElementById("channelName").textContent = channel.name;
   renderChannels(document.getElementById("search").value);
-
   showLoading("جاري الاتصال بالقناة...");
   setStatus("جاري الاتصال...", "warn");
   setProxyBadge();
-
   let initialQuality = pickInitialQuality(channel, currentQualityPref);
   currentInitialQuality = initialQuality;
-  qualityLabel.textContent = currentQualityPref === "auto"
-    ? "تلقائي (" + initialQuality + ")"
-    : initialQuality;
+  qualityLabel.textContent = currentQualityPref === "auto" ? "تلقائي (" + initialQuality + ")" : initialQuality;
   buildQualityMenu();
-
   const url = buildUrl(channel, initialQuality);
   if (!url) {
-    showOverlay("⚠️", "جودة غير متاحة", "لم يتم العثور على رابط لهذه القناة.", "رجوع", () => overlay.classList.add("hidden"));
+    showOverlay("⚠️", "جودة غير متاحة", "لم يتم العثور على رابط.", "رجوع", () => overlay.classList.add("hidden"));
     setStatus("خطأ", "err");
     return;
   }
-
   destroyPlayer();
   startHls(url, channel);
 }
-
 function destroyPlayer() {
-  if (hls) {
-    try { hls.destroy(); } catch (e) {}
-    hls = null;
-  }
+  if (hls) { try { hls.destroy(); } catch (e) {} hls = null; }
   try { video.pause(); } catch (e) {}
   video.removeAttribute("src");
   video.load();
@@ -650,119 +611,85 @@ function dbgShow(on = true) { document.getElementById("dbg").style.display = on 
 function startHls(url, channel) {
   if (Hls.isSupported()) {
     hls = new Hls({
-      maxBufferLength: CONFIG.BUFFER_TARGET,
-      maxMaxBufferLength: CONFIG.BUFFER_MAX,
-      maxBufferSize: CONFIG.BUFFER_MAX_SIZE,
-      backBufferLength: 90,
-      liveSyncDurationCount: CONFIG.LIVE_SYNC,
-      liveMaxLatencyDurationCount: CONFIG.LIVE_MAX_LATENCY,
+      maxBufferLength: CONFIG.BUFFER_TARGET, maxMaxBufferLength: CONFIG.BUFFER_MAX,
+      maxBufferSize: CONFIG.BUFFER_MAX_SIZE, backBufferLength: 90,
+      liveSyncDurationCount: CONFIG.LIVE_SYNC, liveMaxLatencyDurationCount: CONFIG.LIVE_MAX_LATENCY,
       lowLatencyMode: false,
-      manifestLoadingMaxRetry: CONFIG.RETRY_MAX,
-      manifestLoadingRetryDelay: CONFIG.RETRY_DELAY,
-      manifestLoadingMaxRetryTimeout: 64000,
-      levelLoadingMaxRetry: CONFIG.RETRY_MAX,
-      levelLoadingRetryDelay: CONFIG.RETRY_DELAY,
-      levelLoadingMaxRetryTimeout: 64000,
-      fragLoadingTimeOut: 120000,
-      manifestLoadingTimeOut: 30000,
-      levelLoadingTimeOut: 30000,
-      fragLoadingMaxRetry: CONFIG.RETRY_MAX,
-      fragLoadingRetryDelay: CONFIG.RETRY_DELAY,
+      manifestLoadingMaxRetry: CONFIG.RETRY_MAX, manifestLoadingRetryDelay: CONFIG.RETRY_DELAY,
+      manifestLoadingMaxRetryTimeout: 64000, levelLoadingMaxRetry: CONFIG.RETRY_MAX,
+      levelLoadingRetryDelay: CONFIG.RETRY_DELAY, levelLoadingMaxRetryTimeout: 64000,
+      fragLoadingTimeOut: 120000, manifestLoadingTimeOut: 30000, levelLoadingTimeOut: 30000,
+      fragLoadingMaxRetry: CONFIG.RETRY_MAX, fragLoadingRetryDelay: CONFIG.RETRY_DELAY,
       fragLoadingMaxRetryTimeout: 64000,
-      autoStartLoad: true,
-      startPosition: -1,
-      enableWorker: true,
-      debug: false,
+      autoStartLoad: true, startPosition: -1, enableWorker: true, debug: false,
     });
-
     hls.loadSource(url);
     hls.attachMedia(video);
     fragN = 0; dbg("طلب: " + channel.name + " (" + currentInitialQuality + ")");
-    hls.on(Hls.Events.MANIFEST_LOADED, (e, d) => dbg("قائمة التشغيل ✓ مستويات: " + (d.levels || []).length));
+    hls.on(Hls.Events.MANIFEST_LOADED, (e, d) => dbg("m3u8 ✓ مستويات: " + (d.levels || []).length));
     hls.on(Hls.Events.LEVEL_LOADED, (e, d) => dbg("playlist ✓ قطع: " + d.details.fragments.length));
     hls.on(Hls.Events.FRAG_LOADED, (e, d) => {
       const sec = (d.stats.loading.end - d.stats.loading.start) / 1000, dur = d.frag.duration || 10;
       if (currentQualityPref === "auto" && sec > dur * 0.9 && !d.frag.__low) {
         const avail = ["240p", "360p", "480p", "540p", "720p", "1080p"].filter(q => channel.q[q]);
         const lower = avail[avail.indexOf(currentInitialQuality) - 1];
-        if (lower) { dbg("الاتصال بطيء ← خفض إلى " + lower); setTimeout(() => playChannel(channel), 0); return; }
+        if (lower) { setTimeout(() => playChannel(channel), 0); return; }
       }
-      if (++fragN <= 4) dbg("قطعة ✓ " + (d.stats.total / 1e6).toFixed(1) + "MB في " + ((d.stats.loading.end - d.stats.loading.start) / 1000).toFixed(1) + "ث");
+      if (++fragN <= 4) dbg("قطعة ✓ " + (d.stats.total / 1e6).toFixed(1) + "MB في " + sec.toFixed(1) + "ث");
     });
     clearTimeout(wd);
-    wd = setTimeout(() => { if (video.readyState < 2) { dbg("لا توجد صورة بعد 15 ثانية"); dbgShow(); } }, 15000);
-
+    wd = setTimeout(() => { if (video.readyState < 2) { dbg("لا صورة بعد 15ث"); dbgShow(); } }, 15000);
     hls.on(Hls.Events.MANIFEST_PARSED, () => {
-      hideLoading();
-      overlay.classList.add("hidden");
-      setStatus("مباشر", "live");
-      liveBadge.classList.remove("hidden");
-      video.play().catch(() => {
-        video.muted = true; updateVolumeIcon();
-        video.play().catch(() => {});
-        dbg("تشغيل صامت (منع المتصفح الصوت التلقائي)");
-      });
+      hideLoading(); overlay.classList.add("hidden");
+      setStatus("مباشر", "live"); liveBadge.classList.remove("hidden");
+      video.play().catch(() => { video.muted = true; updateVolumeIcon(); video.play().catch(() => {}); });
       startInfoUpdates();
       setProxyBadge("ok");
     });
-
     hls.on(Hls.Events.ERROR, (e, data) => {
       if (!data.fatal) return;
-      dbg("خطأ: " + data.details + (data.response ? " HTTP " + data.response.code : "") + " [قاتل]");
-      dbgShow();
+      dbg("خطأ: " + data.details + " [قاتل]"); dbgShow();
       switch (data.type) {
         case Hls.ErrorTypes.NETWORK_ERROR:
           retryCount++;
           if (retryCount <= 2) {
-            setStatus(`خطأ شبكة (${retryCount}/2)، إعادة محاولة...`, "warn");
+            setStatus(`خطأ شبكة (${retryCount}/2)...`, "warn");
             showLoading(`إعادة المحاولة ${retryCount}/2...`);
             setTimeout(() => { try { hls.startLoad(); } catch (e) {} }, 1500);
           } else if (retryCount <= 2 + CONFIG.PROXIES.length) {
             rotateProxy();
-            setStatus(`تبديل البروكسي إلى ${getProxyName()}...`, "warn");
+            setStatus(`تبديل إلى ${getProxyName()}...`, "warn");
             showLoading(`تبديل إلى ${getProxyName()}...`);
             setTimeout(() => playChannel(channel, true), 500);
           } else {
-            setStatus("فشل البث", "err");
-            hideLoading();
-            setProxyBadge("err");
-            showOverlay("❌", "فشل تشغيل البث",
-              `تم تجربة ${CONFIG.PROXIES.length} بروكسيات دون نجاح.\nجرّب قناة أخرى أو بدّل البروكسي يدوياً.`,
-              "تبديل البروكسي يدويًا",
-              () => { rotateProxy(); playChannel(channel, true); });
+            setStatus("فشل البث", "err"); hideLoading(); setProxyBadge("err");
+            showOverlay("❌", "فشل البث", `تم تجربة ${CONFIG.PROXIES.length} بروكسيات دون نجاح.`, "تبديل يدوي", () => { rotateProxy(); playChannel(channel, true); });
             retryCount = 0;
           }
           break;
         case Hls.ErrorTypes.MEDIA_ERROR:
-          setStatus("خطأ وسائط، إصلاح...", "warn");
+          setStatus("إصلاح وسائط...", "warn");
           try { hls.recoverMediaError(); } catch (e) {}
           break;
         default:
-          setStatus("فشل البث", "err");
-          hideLoading();
-          setProxyBadge("err");
+          setStatus("فشل", "err"); hideLoading(); setProxyBadge("err");
           showOverlay("❌", "فشل التشغيل", "حدث خطأ غير متوقع.", "إعادة المحاولة", () => playChannel(channel));
-          break;
       }
     });
-
   } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
     video.src = url;
     video.addEventListener("loadedmetadata", () => {
-      hideLoading();
-      overlay.classList.add("hidden");
-      setStatus("مباشر", "live");
-      liveBadge.classList.remove("hidden");
+      hideLoading(); overlay.classList.add("hidden");
+      setStatus("مباشر", "live"); liveBadge.classList.remove("hidden");
       video.play().catch(() => {});
       startInfoUpdates();
     }, { once: true });
     video.addEventListener("error", () => {
-      setStatus("فشل البث", "err");
-      hideLoading();
-      showOverlay("❌", "فشل البث", "تعذّر الاتصال بالمصدر.", "إعادة المحاولة", () => playChannel(channel));
+      setStatus("فشل", "err"); hideLoading();
+      showOverlay("❌", "فشل البث", "تعذّر الاتصال.", "إعادة المحاولة", () => playChannel(channel));
     }, { once: true });
   } else {
-    showOverlay("⚠️", "غير مدعوم", "متصفحك لا يدعم HLS. استخدم Chrome أو Edge أو Safari حديثًا.");
+    showOverlay("⚠️", "غير مدعوم", "متصفحك لا يدعم HLS.");
     setStatus("غير مدعوم", "err");
   }
 }
@@ -782,14 +709,9 @@ function buildQualityMenu() {
   };
   const realQs = Object.keys(currentChannel.q).filter(k => k !== "default");
   if (realQs.length > 1) add("auto", "تلقائي");
-  ["1080p", "720p", "540p", "480p", "360p", "240p"].forEach(q => {
-    if (currentChannel.q[q]) add(q, q);
-  });
-  if (realQs.length === 0 && currentChannel.q.default) {
-    add("default", "افتراضي");
-  }
+  ["1080p", "720p", "540p", "480p", "360p", "240p"].forEach(q => { if (currentChannel.q[q]) add(q, q); });
+  if (realQs.length === 0 && currentChannel.q.default) add("default", "افتراضي");
 }
-
 function selectQuality(name) {
   currentQualityPref = name;
   try { localStorage.setItem("tv_quality", name); } catch (e) {}
@@ -816,11 +738,7 @@ function updateInfo() {
   document.getElementById("infoBitrate").textContent = bpsText;
   document.getElementById("badgeBitrate").textContent = bpsText;
   let buffered = 0;
-  try {
-    if (video.buffered && video.buffered.length) {
-      buffered = video.buffered.end(video.buffered.length - 1) - video.currentTime;
-    }
-  } catch (e) {}
+  try { if (video.buffered && video.buffered.length) buffered = video.buffered.end(video.buffered.length - 1) - video.currentTime; } catch (e) {}
   const bufText = formatSec(buffered);
   document.getElementById("infoBuffer").textContent = bufText;
   const bEl = document.getElementById("badgeBuffer");
@@ -831,61 +749,35 @@ function updateInfo() {
   document.getElementById("badgeLatency").textContent = "⏱ " + formatSec(lat);
   let bw = 0; try { bw = hls.bandwidthEstimate || 0; } catch (e) {}
   document.getElementById("infoBandwidth").textContent = formatBps(bw);
-  const state = video.paused ? "متوقف" : (buffered < 2 ? "جاري التخزين" : "يعمل");
-  document.getElementById("infoState").textContent = state;
+  document.getElementById("infoState").textContent = video.paused ? "متوقف" : (buffered < 2 ? "جاري التخزين" : "يعمل");
 }
 
 /* ═══════════════════════════════════════════════════════════════════
    🎮 التحكم
    ═══════════════════════════════════════════════════════════════════ */
-btnPlay.onclick = () => {
-  if (video.paused) video.play().catch(() => {});
-  else video.pause();
-};
-video.addEventListener("play", () => {
-  btnPlay.innerHTML = `<svg viewBox="0 0 24 24"><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg>`;
-});
-video.addEventListener("pause", () => {
-  btnPlay.innerHTML = `<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>`;
-});
-document.getElementById("btnMute").onclick = () => {
-  video.muted = !video.muted;
-  updateVolumeIcon();
-};
+btnPlay.onclick = () => { if (video.paused) video.play().catch(() => {}); else video.pause(); };
+video.addEventListener("play", () => { btnPlay.innerHTML = `<svg viewBox="0 0 24 24"><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg>`; });
+video.addEventListener("pause", () => { btnPlay.innerHTML = `<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>`; });
+document.getElementById("btnMute").onclick = () => { video.muted = !video.muted; updateVolumeIcon(); };
 document.getElementById("volumeSlider").oninput = (e) => {
-  video.volume = e.target.value / 100;
-  video.muted = video.volume === 0;
-  updateVolumeIcon();
-  localStorage.setItem("tv_volume", video.volume);
+  video.volume = e.target.value / 100; video.muted = video.volume === 0;
+  updateVolumeIcon(); localStorage.setItem("tv_volume", video.volume);
 };
 function updateVolumeIcon() {
   const path = document.getElementById("volIcon");
-  if (video.muted || video.volume === 0) {
-    path.innerHTML = `<path d="M16.5 12A4.5 4.5 0 0 0 14 7.97v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51A8.796 8.796 0 0 0 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06a8.99 8.99 0 0 0 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z"/>`;
-  } else if (video.volume < 0.5) {
-    path.innerHTML = `<path d="M18.5 12A4.5 4.5 0 0 0 16 7.97v8.05A4.47 4.47 0 0 0 18.5 12zM3 9v6h4l5 5V4L7 9H3z"/>`;
-  } else {
-    path.innerHTML = `<path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05A4.47 4.47 0 0 0 16.5 12zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/>`;
-  }
+  if (video.muted || video.volume === 0) path.innerHTML = `<path d="M16.5 12A4.5 4.5 0 0 0 14 7.97v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51A8.796 8.796 0 0 0 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06a8.99 8.99 0 0 0 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z"/>`;
+  else if (video.volume < 0.5) path.innerHTML = `<path d="M18.5 12A4.5 4.5 0 0 0 16 7.97v8.05A4.47 4.47 0 0 0 18.5 12zM3 9v6h4l5 5V4L7 9H3z"/>`;
+  else path.innerHTML = `<path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05A4.47 4.47 0 0 0 16.5 12zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/>`;
 }
 const savedVol = localStorage.getItem("tv_volume");
-if (savedVol !== null) {
-  video.volume = parseFloat(savedVol);
-  document.getElementById("volumeSlider").value = video.volume * 100;
-}
+if (savedVol !== null) { video.volume = parseFloat(savedVol); document.getElementById("volumeSlider").value = video.volume * 100; }
 document.getElementById("btnFullscreen").onclick = () => {
   const wrap = document.getElementById("playerWrap");
-  if (!document.fullscreenElement) {
-    (wrap.requestFullscreen || wrap.webkitRequestFullscreen).call(wrap);
-  } else {
-    document.exitFullscreen();
-  }
+  if (!document.fullscreenElement) (wrap.requestFullscreen || wrap.webkitRequestFullscreen).call(wrap);
+  else document.exitFullscreen();
 };
 const btnSharp = document.getElementById("btnSharp");
-function setSharp(on) {
-  video.classList.toggle("sharp", on); btnSharp.classList.toggle("on", on);
-  try { localStorage.setItem("tv_sharp", on ? "1" : "0"); } catch (e) {}
-}
+function setSharp(on) { video.classList.toggle("sharp", on); btnSharp.classList.toggle("on", on); try { localStorage.setItem("tv_sharp", on ? "1" : "0"); } catch (e) {} }
 btnSharp.onclick = () => setSharp(!video.classList.contains("sharp"));
 setSharp(localStorage.getItem("tv_sharp") === "1");
 const wrapEl = document.getElementById("playerWrap");
@@ -896,15 +788,9 @@ let idleT;
 }));
 wrapEl.addEventListener("dblclick", () => document.getElementById("btnFullscreen").click());
 document.getElementById("btnPip").onclick = async () => {
-  try {
-    if (document.pictureInPictureElement) await document.exitPictureInPicture();
-    else await video.requestPictureInPicture();
-  } catch (e) { console.warn(e); }
+  try { if (document.pictureInPictureElement) await document.exitPictureInPicture(); else await video.requestPictureInPicture(); } catch (e) {}
 };
-document.getElementById("btnQuality").onclick = (e) => {
-  e.stopPropagation();
-  qualityMenu.classList.toggle("open");
-};
+document.getElementById("btnQuality").onclick = (e) => { e.stopPropagation(); qualityMenu.classList.toggle("open"); };
 document.addEventListener("click", () => qualityMenu.classList.remove("open"));
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -922,26 +808,16 @@ document.addEventListener("keydown", (e) => {
     case "p": document.getElementById("btnPip").click(); break;
     case "/": e.preventDefault(); document.getElementById("search").focus(); break;
     case "m": document.getElementById("btnMute").click(); break;
-    case "ArrowUp": e.preventDefault();
-      video.volume = Math.min(1, video.volume + 0.1);
-      document.getElementById("volumeSlider").value = video.volume * 100;
-      updateVolumeIcon(); break;
-    case "ArrowDown": e.preventDefault();
-      video.volume = Math.max(0, video.volume - 0.1);
-      document.getElementById("volumeSlider").value = video.volume * 100;
-      updateVolumeIcon(); break;
+    case "ArrowUp": e.preventDefault(); video.volume = Math.min(1, video.volume + 0.1);
+      document.getElementById("volumeSlider").value = video.volume * 100; updateVolumeIcon(); break;
+    case "ArrowDown": e.preventDefault(); video.volume = Math.max(0, video.volume - 0.1);
+      document.getElementById("volumeSlider").value = video.volume * 100; updateVolumeIcon(); break;
   }
 });
+document.getElementById("search").addEventListener("input", (e) => renderChannels(e.target.value));
 
 /* ═══════════════════════════════════════════════════════════════════
-   🔍 البحث
-   ═══════════════════════════════════════════════════════════════════ */
-document.getElementById("search").addEventListener("input", (e) => {
-  renderChannels(e.target.value);
-});
-
-/* ═══════════════════════════════════════════════════════════════════
-   🚀 التهيئة
+   🚀 التهيئة — مع احتياطي مدمج
    ═══════════════════════════════════════════════════════════════════ */
 async function init() {
   renderChannels();
@@ -949,78 +825,62 @@ async function init() {
   setStatus("جاري التهيئة...", "warn");
   setProxyBadge();
 
-  /* 1) جلب الإعدادات */
+  /* 1) جلب الإعدادات — مع احتياطي */
   try {
-    APP_CFG = await fetchAppConfig();
-    console.log("✅ الإعدادات:", APP_CFG);
+    APP_CFG = await fetchWithFallback(CONFIG_URL, true);
+    console.log("✅ الإعدادات من الشبكة:", APP_CFG);
   } catch (e) {
-    console.error("[CONFIG ERROR]", e);
-    setStatus("فشل الاتصال", "err");
-    showOverlay(
-      "❌",
-      "فشل تحميل الإعدادات",
-      `السبب:\n${e.message}\n\n` +
-      `الحلول:\n` +
-      `• شغّل الملف عبر خادم محلي بدل فتحه مباشرة:\n` +
-      `  python -m http.server 8000\n` +
-      `  ثم افتح http://localhost:8000\n` +
-      `• أو ارفع الملف على GitHub Pages / Netlify\n` +
-      `• أو افتح F12 → Console لرؤية التفاصيل`,
-      "إعادة المحاولة",
-      () => location.reload()
-    );
-    return;
+    console.warn("⚠️ استخدام الإعدادات الاحتياطية المدمجة:", e.message);
+    APP_CFG = { ...FALLBACK_CONFIG };
+    noticeBanner.textContent = "⚠️ تعذّر جلب الإعدادات من الشبكة — تم استخدام الإعدادات المدمجة";
+    noticeBanner.className = "notice-banner warn";
+    noticeBanner.classList.remove("hidden");
   }
 
-  /* 2) التحقق من enabled */
+  /* 2) enabled */
   if (APP_CFG.enabled === false) {
     setStatus("متوقف", "err");
-    showOverlay("🚫", "التطبيق متوقف",
-      APP_CFG.disabled_message || "التطبيق متوقف مؤقتاً للصيانة",
-      null, null);
+    showOverlay("🚫", "التطبيق متوقف", APP_CFG.disabled_message || "التطبيق متوقف مؤقتاً");
     return;
   }
 
-  /* 3) التحقق من min_version */
+  /* 3) min_version */
   if (APP_CFG.min_version && APP_VERSION < APP_CFG.min_version) {
     setStatus("تحديث مطلوب", "err");
     showOverlay("⬆️", "تحديث مطلوب",
-      `إصدارك الحالي (${APP_VERSION}) قديم.\nيرجى التحديث إلى الإصدار ${APP_CFG.min_version} أو أحدث.`,
-      APP_CFG.update_url ? "تحديث الآن" : null,
+      `إصدارك (${APP_VERSION}) أقدم من المطلوب (${APP_CFG.min_version}).`,
+      APP_CFG.update_url ? "تحديث" : null,
       APP_CFG.update_url ? () => { location.href = APP_CFG.update_url; } : null);
     return;
   }
 
-  /* 4) الإشعار */
+  /* 4) إشعار اختياري */
   if (APP_CFG.notice) {
     noticeBanner.textContent = "📢 " + APP_CFG.notice;
+    noticeBanner.className = "notice-banner";
     noticeBanner.classList.remove("hidden");
   }
 
   /* 5) جلب القنوات */
   setStatus("جاري تحميل القنوات...", "warn");
   try {
-    const text = await fetchPlaylist(APP_CFG.playlist_url);
+    const text = await fetchWithFallback(APP_CFG.playlist_url, false);
     CHANNELS = groupChannels(parseM3U(text));
-    if (!CHANNELS.length) throw new Error("قائمة القنوات فارغة أو بصيغة خاطئة");
-    console.log(`✅ تم تحميل ${CHANNELS.length} قناة`);
+    if (!CHANNELS.length) throw new Error("القائمة فارغة");
+    console.log(`✅ ${CHANNELS.length} قناة`);
   } catch (e) {
-    console.error("[PLAYLIST ERROR]", e);
+    console.error("[PLAYLIST]", e);
     setStatus("فشل القنوات", "err");
-    showOverlay(
-      "❌",
-      "فشل تحميل القنوات",
-      `السبب:\n${e.message}\n\nتأكد من أن رابط M3U يعمل، أو جرّب فتح الملف عبر خادم محلي.`,
-      "إعادة المحاولة",
-      () => location.reload()
-    );
+    showOverlay("❌", "فشل تحميل القنوات",
+      `السبب:\n${e.message}\n\nتحقق من أن رابط M3U يعمل.`,
+      "إعادة المحاولة", () => location.reload());
     return;
   }
 
   setStatus("جاهز", "ready");
   renderChannels();
 
-  /* 6) تشغيل آخر قناة أو الأولى */
+  /* 6) تشغيل آخر قناة */
   const lastId = parseInt(localStorage.getItem("tv_last_channel"), 10);
   const last = CHANNELS.find(c => c.id === lastId) || CHANNELS[0];
   if (last) setTimeout(() => playChannel(last), 300);
