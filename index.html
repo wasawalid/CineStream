@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="referrer" content="no-referrer">
+<meta name="referrer" content="origin">
 <title>مشغل M3U</title>
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/mpegts.js@1.7.3/dist/mpegts.min.js"></script>
@@ -94,13 +94,13 @@ body.dropping::after{content:"أفلت ملف M3U هنا";position:fixed;inset:1
 </head>
 <body>
 
-<header class="top">
+<header class="top" style="justify-content:space-between">
   <span class="brand">▶ مشغل M3U</span>
-  <input id="url" class="in" type="url" placeholder="https://example.com/playlist.m3u" spellcheck="false">
-  <button id="loadBtn" class="btn pri">تحميل</button>
-  <button id="fileBtn" class="btn" title="فتح ملف من الجهاز">📂 ملف</button>
+  <input id="url" class="in hidden" type="url" placeholder="https://example.com/playlist.m3u" spellcheck="false">
+  <button id="loadBtn" class="btn pri">⟳ تحديث القائمة</button>
+  <button id="fileBtn" class="btn hidden">📂</button>
   <input id="fileIn" type="file" accept=".m3u,.m3u8,.txt,audio/x-mpegurl" hidden>
-  <button id="setBtn" class="btn" title="الإعدادات">⚙</button>
+  <button id="setBtn" class="btn hidden">⚙</button>
 </header>
 
 <div class="app">
@@ -120,7 +120,7 @@ body.dropping::after{content:"أفلت ملف M3U هنا";position:fixed;inset:1
       <button id="resetOrder" class="btn sm hidden" title="إرجاع ترتيبي إلى ترتيب الملف">↺</button>
     </div>
     <div class="count" id="count"></div>
-    <div class="list" id="list"><div class="empty">ضع رابط M3U واضغط «تحميل»<br>أو افتح ملفًا من جهازك أو اسحبه إلى الصفحة</div></div>
+    <div class="list" id="list"><div class="empty">جارٍ تحميل القنوات…</div></div>
   </section>
 
   <main class="stage">
@@ -248,7 +248,8 @@ const store = {
 };
 const coll = new Intl.Collator('ar', {numeric:true, sensitivity:'base'});
 
-const cfg = Object.assign({proxy:'', mode:'need', ua:'', listViaProxy:false}, store.get('m3u.cfg', {}));
+const PLAYLIST = 'https://gist.githubusercontent.com/wasawalid/06bde729b5ae632f648413266b342ec3/raw/edceb64fc27e3f280ba50824589b1e8e703f5955/channels.m3u';
+const cfg = {proxy:'', mode:'need', ua:'', listViaProxy:false};
 const S = {
   all: [], group: '__all', q: '', sort: store.get('m3u.sort', 'orig'),
   favs: new Set(store.get('m3u.favs', [])), custom: [], plKey: '',
@@ -573,7 +574,7 @@ function playNative(src, tk, next){
 }
 function showError(ch){
   let tip;
-  if (needsHeaders(ch) && !(cfg.proxy || '').trim()) tip = 'هذه القناة تحتاج Referer أو User-Agent، والمتصفح لا يستطيع إرسالهما وحده.<br>أنشئ البروكسي المجاني من ⚙ الإعدادات (دقيقتان).';
+  if (needsHeaders(ch) && ch.referer && location.origin + '/' !== new URL(ch.referer).origin + '/') tip = 'الرابط يرفض الطلب لأن Referer لا يطابق <span dir="ltr">' + new URL(ch.referer).host + '</span>.<br>يجب فتح هذه الصفحة من نفس الدومين، أو إضافة دومين الصفحة إلى القائمة المسموحة في الـ Worker.';
   else if (location.protocol === 'https:' && /^http:/i.test(proxify(ch.url, ch))) tip = 'الصفحة مفتوحة عبر https والبث http — المتصفح يحظره. افتح الملف محليًا أو استعمل بروكسي https.';
   else if (!(cfg.proxy || '').trim()) tip = 'قد يكون السبب CORS أو أن الرابط متوقف. جرّب تفعيل البروكسي «لكل القنوات».';
   else tip = 'الرابط لا يستجيب أو أن السيرفر يرفض الطلب.';
@@ -597,12 +598,9 @@ function updateNow(){
   $('#nowGroup').textContent = ch.group;
   const b = $('#nowBadges'); b.innerHTML = '';
   const add = (t, cls, title) => { const s = document.createElement('span'); s.className = 'bd ' + (cls || ''); s.textContent = t; if (title) s.title = title; b.appendChild(s); };
-  if (ch.referer) add('Referer ✓', 'w', ch.referer);
-  if (ch.ua) add('User-Agent ✓', 'w', ch.ua);
-  if (ch.origin) add('Origin ✓', 'w', ch.origin);
   $('#favBtn').textContent = S.favs.has(ch.key) ? '★ في المفضلة' : '☆ مفضلة';
   const w = $('#hdrWarn');
-  if (needsHeaders(ch)){
+  if (false){
     w.classList.remove('hidden');
     w.innerHTML = '';
     const lines = [];
@@ -636,7 +634,7 @@ $('#copyBtn').onclick = async () => {
   try{ await navigator.clipboard.writeText(txt); toast('تم نسخ الرابط'); }catch(e){ prompt('انسخ الرابط:', txt); }
 };
 $('#fsBtn').onclick = () => { const p = document.querySelector('.player'); document.fullscreenElement ? document.exitFullscreen() : (p.requestFullscreen ? p.requestFullscreen() : video.webkitEnterFullscreen && video.webkitEnterFullscreen()); };
-$('#loadBtn').onclick = () => loadFromUrl($('#url').value);
+$('#loadBtn').onclick = () => loadFromUrl(startUrl);
 $('#url').addEventListener('keydown', e => { if (e.key === 'Enter') loadFromUrl($('#url').value); });
 $('#fileBtn').onclick = () => $('#fileIn').click();
 $('#fileIn').onchange = e => { const f = e.target.files[0]; if (f) readFile(f); e.target.value = ''; };
@@ -701,7 +699,7 @@ document.addEventListener('drop', e => {
 
 /* بدء التشغيل */
 const params = new URLSearchParams(location.search);
-const startUrl = params.get('url') || store.get('m3u.last', '');
+const startUrl = params.get('url') || PLAYLIST;
 if (startUrl){ $('#url').value = startUrl; loadFromUrl(startUrl); }
 })();
 </script>
